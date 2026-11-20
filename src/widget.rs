@@ -7,7 +7,8 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -45,13 +46,15 @@ struct App {
     size: (i32, i32),
     dpi: u32,
     failed_widget: bool,
+    /// Processes owning neighbouring taskbar widgets whose moves we already follow.
+    watched: Vec<u32>,
 }
 
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
         controller: null_mut(), widget: null_mut(), tooltip: null_mut(),
         tooltip_text: Vec::new(), taskbar_created: 0, light: false,
-        size: (0, 0), dpi: 96, failed_widget: false,
+        size: (0, 0), dpi: 96, failed_widget: false, watched: Vec::new(),
     }) };
 }
 
@@ -309,8 +312,10 @@ unsafe fn place() {
         } else {
             rect.right
         };
+    let children = taskbar_children(taskbar);
     // The taskbar's own XAML host is a full-width child; real widgets are small.
-    let others = foreign_widgets(taskbar, widget, (rect.right - rect.left) / 3);
+    let others = foreign_widgets(&children, widget, (rect.right - rect.left) / 3);
+    follow_neighbours(&children, widget);
     let margin = 4 * dpi as i32 / 96;
     let right = free_right(right, &others, width + margin);
     let x = (right - rect.left - width - margin).max(0);
@@ -320,19 +325,90 @@ unsafe fn place() {
         || current.top != rect.top
         || current.right - current.left != width
         || current.bottom - current.top != height
-        || GetWindow(taskbar, GW_CHILD) != widget
+        || !above_content(&children, widget)
         || IsWindowVisible(widget) == 0
     {
         SetWindowPos(widget, HWND_TOP, x, 0, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
+/// Taskbar children in z-order. EnumChildWindows snapshots the list before calling back, so a
+/// sibling raising itself mid-walk cannot make us skip it (a FindWindowEx walk would, and we
+/// then drew on top of the widget we failed to see).
+unsafe fn taskbar_children(taskbar: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        (*(list as *mut Vec<HWND>)).push(hwnd);
+        1
+    }
+    let mut list: Vec<HWND> = Vec::new();
+    if !taskbar.is_null() {
+        EnumChildWindows(taskbar, Some(collect), &mut list as *mut Vec<HWND> as LPARAM);
+    }
+    list.retain(|&h| GetParent(h) == taskbar);
+    list
+}
+
+/// True when we sit above the taskbar's XAML content. Other widgets may stay above us: forcing
+/// HWND_TOP every tick fights them for the first slot forever.
+unsafe fn above_content(children: &[HWND], own: HWND) -> bool {
+    let bridge = wide("Windows.UI.Composition.DesktopWindowContentBridge");
+    let mut class = [0u16; 64];
+    for &child in children {
+        if child == own {
+            return true;
+        }
+        let len = GetClassNameW(child, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        if class[..len] == bridge[..bridge.len() - 1] {
+            return false;
+        }
+    }
+    false
+}
+
+/// Re-places us the moment a neighbouring widget moves, resizes, shows or hides, instead of
+/// overlapping it until the next 1 s tick. The hook is scoped to that widget's process, so it
+/// stays silent otherwise.
+unsafe fn follow_neighbours(children: &[HWND], own: HWND) {
+    unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32) {
+        if object == OBJID_WINDOW
+            && child == CHILDID_SELF as i32
+            && !hwnd.is_null()
+            && GetParent(hwnd) == find_taskbar()
+        {
+            place();
+        }
+    }
+    for &child in children {
+        if child == own || GetWindowLongW(child, GWL_EXSTYLE) as u32 & WS_EX_LAYERED == 0 {
+            continue;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(child, &mut pid);
+        let mut explorer = 0;
+        GetWindowThreadProcessId(GetParent(child), &mut explorer);
+        if pid == 0 || pid == explorer || pid == GetCurrentProcessId() || with(|a| a.watched.contains(&pid)) {
+            continue;
+        }
+        let hook = SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            null_mut(),
+            Some(moved),
+            pid,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if !hook.is_null() {
+            with(|a| a.watched.push(pid));
+        }
+    }
+}
+
 /// Screen-x spans of other apps' layered children of the taskbar (battery widgets, network
 /// meters...), which sit next to the notification area exactly where we do.
-unsafe fn foreign_widgets(taskbar: HWND, own: HWND, max_width: i32) -> Vec<(i32, i32)> {
+unsafe fn foreign_widgets(children: &[HWND], own: HWND, max_width: i32) -> Vec<(i32, i32)> {
     let mut spans = Vec::new();
-    let mut child = FindWindowExW(taskbar, null_mut(), null(), null());
-    while !child.is_null() {
+    for &child in children {
         let mut r: RECT = zeroed();
         let layered = GetWindowLongW(child, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
         if child != own
@@ -344,7 +420,6 @@ unsafe fn foreign_widgets(taskbar: HWND, own: HWND, max_width: i32) -> Vec<(i32,
         {
             spans.push((r.left, r.right));
         }
-        child = FindWindowExW(taskbar, child, null(), null());
     }
     spans
 }
