@@ -1,48 +1,53 @@
 # taskbar-system-bsk
 
-Monitor de sistema leve em Rust para a barra de tarefas do Windows 11: CPU, memória, GPU, temperatura, rede e disco, com um painel completo a um clique.
+Monitor de sistema leve em Rust para a barra de tarefas do Windows 11: CPU, memória, GPU, temperatura e rede na barra, e um painel completo (com disco e processos) a um clique. Painel inspirado no [omarchy-system-monitor](https://github.com/Harshith292002/omarchy-system-monitor) (Linux).
 
-- **Leve:** um único executável portátil (~640 KB), ~1,4 MB de RAM e ~0,02% de CPU parado.
+<p align="center"><strong>Português</strong> · <a href="README.en.md">English</a></p>
+
+<p align="center">
+  <img src="taskbar-system-bsk.png" alt="Painel do BSK System: cards de CPU, memória e temperatura, gráfico de CPU e memória, núcleos, GPU, rede, disco, capacidade dos volumes e processos" width="360">
+</p>
+
+---
+
+**Baixar:** o `taskbar-system-bsk.exe` fica em [Releases](https://github.com/bsk-iT/taskbar-system-bsk/releases). Não precisa instalar.
+
+- **Leve:** um único executável portátil (~530 KB), ~1,4 MB de RAM e ~0,02% de CPU parado.
 - **Sem administrador e sem rede:** só APIs do próprio Windows; nada é enviado para lugar nenhum.
 - **Honesto:** valor que o computador não informa aparece como "—", nunca como um 0 falso.
 
-## Instalação e uso
+## Recursos
 
-1. Baixe o `taskbar-system-bsk.exe` da [última release](https://github.com/bsk-iT/taskbar-system-bsk/releases/latest).
-2. Coloque-o em uma pasta permanente e execute.
-
-O executável não é assinado; o SmartScreen pode avisar (**Mais informações → Executar assim mesmo**). A versão release ativa **Iniciar com o Windows** por padrão; desative no menu se preferir.
-
-| Ação | Resultado |
+| Parte | Conteúdo |
 |---|---|
-| Clique esquerdo | Abre/fecha o painel |
-| Clique direito | Menu (modo da barra, intervalos, limiares, interface de rede...) |
+| Barra | widget com CPU, RAM e rede (ou outro modo), cores de aviso e crítico, bandeja como alternativa, iniciar com o Windows, diagnóstico |
+| Painel | cards de CPU, memória e temperatura, gráfico recente de CPU e memória, núcleos (P e E separados), GPU, rede, disco, capacidade dos volumes, processos |
+| Tema | claro ou escuro conforme a barra do Windows, nas cores BSK (painel e menu) |
+| Alertas | notificação quando CPU, memória ou temperatura ficam no nível crítico por 1 minuto |
+
+## Uso
+
+Abra `taskbar-system-bsk.exe` de uma pasta permanente. O widget aparece na barra de tarefas, ao lado da área de notificação. O executável não é assinado; o SmartScreen pode avisar (**Mais informações → Executar assim mesmo**). A versão release ativa **Iniciar com o Windows** por padrão; desative no menu se preferir.
+
+| Na barra | Ação |
+|---|---|
+| Clique esquerdo | Abre ou fecha o painel |
+| Clique direito | Menu: modo da barra, atualizar agora, intervalo, limiares, interface de rede, barra ou bandeja, alertas, iniciar com o Windows, copiar diagnóstico, sair |
 | Clique do meio | Abre o Gerenciador de Tarefas |
-| `R` / `B` / `Esc` com o painel aberto | Atualizar / Gerenciador de Tarefas / fechar |
 
-### Barra
-
-O modo padrão, **CPU + RAM + Rede**, mostra duas linhas: uso de CPU e memória em cima, download (↓) e upload (↑) embaixo. Outros modos: Adaptativo (o que estiver mais pressionado entre CPU e memória), CPU, Memória, GPU, Temperatura, CPU + Memória e Só ícone. Cada valor fica amarelo no limiar de aviso (80%) e vermelho no crítico (95%), ambos configuráveis.
+O modo padrão da barra, **CPU + RAM + Rede**, mostra duas linhas: uso de CPU e memória em cima, download (↓) e upload (↑) embaixo. Outros modos: Adaptativo (o que estiver mais pressionado entre CPU e memória), CPU, Memória, GPU, Temperatura, CPU + Memória e Só ícone. CPU, memória e GPU ficam amarelos no limiar de aviso (80%) e vermelhos no crítico (95%), ambos configuráveis; no modo Temperatura os mesmos números valem em °C. A rede não muda de cor.
 
 Se a barra estiver na vertical ou o widget não puder ser criado, o app usa um ícone na bandeja automaticamente. Outros widgets ao lado da área de notificação não são sobrepostos.
 
-### Painel
+O painel e o menu abrem afastados da barra, junto ao widget (acima dele, ou abaixo se a barra estiver no topo), e fecham ao clicar fora ou com `Esc`. Por padrão, o painel atualiza a cada 2 s aberto e a barra a cada 5 s com ele fechado (menu **Intervalo**). GPU, VRAM e temperaturas aparecem só se o driver informar; os processos são coletados só com o painel aberto.
 
-- Cabeçalho com tempo ligado e carga média.
-- Cards de CPU, memória e temperatura.
-- Gráfico de CPU e memória dos últimos 2 minutos.
-- Uso por núcleo (com P-cores e E-cores separados em processadores híbridos Intel).
-- GPU: uso, temperatura e VRAM, cada um mostrado só se o driver informar.
-- Rede (interface da rota padrão ou escolhida) com gráfico espelhado de subida/descida.
-- Disco: leitura, escrita e temperatura do SSD.
-- Capacidade de cada volume e do arquivo de paginação.
-- Processos que mais usam CPU e memória (coletados só com o painel aberto).
+| Com o painel aberto | Ação |
+|---|---|
+| `R` | Atualizar |
+| `B` | Abrir o Gerenciador de Tarefas |
+| `Esc` | Fechar |
 
-O painel atualiza a cada 2 s aberto e a barra a cada 5 s fechada.
-
-### Alertas
-
-Uma notificação aparece quando CPU, memória ou temperatura ficam no nível crítico por 1 minuto inteiro. Picos isolados não disparam alerta.
+Picos isolados não disparam alerta: só o nível crítico mantido por 1 minuto inteiro.
 
 ## De onde vêm os números
 
@@ -62,8 +67,8 @@ A temperatura da CPU não é lida: o Windows só a entrega por meio de um driver
 ## Linha de comando
 
 ```text
-taskbar-system-bsk.exe --list    Mostra uma leitura completa no console e sai.
-taskbar-system-bsk.exe --quit    Fecha a instância em execução.
+taskbar-system-bsk.exe --list    mostra uma leitura completa no console e sai
+taskbar-system-bsk.exe --quit    fecha a instância aberta
 ```
 
 O diagnóstico fica em `%LOCALAPPDATA%\taskbar-system-bsk\diagnostics.log` (menu **Copiar diagnóstico**).
@@ -78,4 +83,6 @@ cargo build --release
 
 ## Licença
 
-[MIT](LICENSE). Avisos de terceiros em [NOTICE](NOTICE).
+[MIT](LICENSE).
+
+Avisos de terceiros, incluindo os projetos de origem, em [NOTICE](NOTICE).
