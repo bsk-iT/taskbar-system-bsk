@@ -39,33 +39,40 @@ struct Palette {
     secondary: u32,
     warning: u32,
     critical: u32,
+    /// Diagonal gradient of the header lettering.
+    logo: &'static [u32],
 }
 
 impl Palette {
+    /// The BSK themes (design guide): bsk-claro and obsidian-bright, following the system's
+    /// taskbar theme. Roles: tile = Surface, line = Dim, accent = Accent, secondary = Info,
+    /// warning = Warning, critical = Error.
     fn current() -> Self {
         if settings::light_theme() {
             Self {
-                bg: 0xf6f6f4,
-                tile: 0xececea,
-                text: 0x24272b,
-                muted: 0x555b62,
-                line: 0xc9cdd0,
-                accent: 0x26717e,
-                secondary: 0x6b55b5,
-                warning: 0x946200,
-                critical: 0xbb303b,
+                bg: 0xfcfcfc,
+                tile: 0xebedf0,
+                text: 0x1a1a1a,
+                muted: 0x5c6166,
+                line: 0x9aa1a8,
+                accent: 0x6b4fd8,
+                secondary: 0x1f6f99,
+                warning: 0x8a5d00,
+                critical: 0xc4314b,
+                logo: &[0x9d7aff, 0x6b4fd8, 0x5a3fc0, 0x3d2a8a],
             }
         } else {
             Self {
-                bg: 0x19191d,
-                tile: 0x202025,
-                text: 0xe3ded0,
-                muted: 0xa7a293,
-                line: 0x343438,
-                accent: 0x79b2bd,
-                secondary: 0xa596e6,
-                warning: 0xe6b65c,
-                critical: 0xf07878,
+                bg: 0x1e1e1e,
+                tile: 0x2b2825,
+                text: 0xe8e8ec,
+                muted: 0x9e9a95,
+                line: 0x7a7570,
+                accent: 0x9d7aff,
+                secondary: 0x5cd9ff,
+                warning: 0xffc942,
+                critical: 0xff5570,
+                logo: &[0xf5f5f7, 0xb599ff, 0x9d7aff, 0x7c5cd6, 0x4c3a8a],
             }
         }
     }
@@ -77,6 +84,28 @@ impl Palette {
             _ => self.accent,
         }
     }
+}
+
+/// "BSK SYSTEM" in pixel lettering, the same technique as bsk-tools-iT (internal/ui/logo.go).
+const LOGO: [&str; 5] = [
+    "XX. XXX X.X   XXX X.X XXX XXX XXX X...X",
+    "X.X X.. X.X   X.. X.X X.. .X. X.. XX.XX",
+    "XX. XXX XX.   XXX .X. XXX .X. XXX X.X.X",
+    "X.X ..X X.X   ..X .X. ..X .X. X.. X...X",
+    "XX. XXX X.X   XXX .X. XXX .X. XXX X...X",
+];
+const LOGO_PIXEL: i32 = 6;
+
+/// Linear interpolation between evenly spaced stops.
+fn gradient(stops: &[u32], t: f32) -> u32 {
+    let pos = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+    let i = (pos as usize).min(stops.len() - 2);
+    let f = pos - i as f32;
+    let mix = |shift: u32| {
+        let (a, b) = ((stops[i] >> shift) & 255, (stops[i + 1] >> shift) & 255);
+        ((a as f32 + (b as f32 - a as f32) * f).round() as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
 }
 
 fn color(rgb: u32) -> u32 {
@@ -210,6 +239,19 @@ impl Surface {
         );
         SelectObject(self.dc, old);
     }
+    unsafe fn logo(&self, x: i32, y: i32, p: Palette) {
+        let (cols, rows) = (LOGO[0].len(), LOGO.len());
+        for (row, line) in LOGO.iter().enumerate() {
+            for (col, cell) in line.bytes().enumerate() {
+                if cell != b'X' {
+                    continue;
+                }
+                let t = (col as f32 / (cols - 1) as f32 + row as f32 / (rows - 1) as f32) / 2.0;
+                let (px, py) = (x + col as i32 * LOGO_PIXEL, y + row as i32 * LOGO_PIXEL);
+                self.fill(px, py, LOGO_PIXEL, LOGO_PIXEL, gradient(p.logo, t));
+            }
+        }
+    }
     unsafe fn meter(&self, x: i32, y: i32, width: i32, value: Option<f32>, p: Palette) {
         self.fill(x, y, width, 3, p.line);
         if let Some(v) = value.and_then(layout::finite) {
@@ -320,11 +362,11 @@ impl Surface {
             .load
             .filter(|v| v.iter().all(|n| n.is_finite()))
             .map_or_else(|| "—".into(), |v| format!("{:.2} / {:.2} / {:.2}", v[0], v[1], v[2]));
-        self.text("Monitor do Sistema", 52, 12, width - 112, 2, p.text, false);
+        self.logo(52, 9, p);
         self.text(
             &format!("ATIVO {} · CARGA {load}", model::format_uptime(s.uptime)),
             52,
-            38,
+            42,
             width - 112,
             0,
             p.muted,
@@ -689,5 +731,18 @@ impl Drop for Surface {
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn logo_rows_align_and_gradient_hits_the_stops() {
+        assert!(LOGO.iter().all(|row| row.len() == LOGO[0].len()));
+        let stops = [0x000000, 0xff8040];
+        assert_eq!(gradient(&stops, 0.0), 0x000000);
+        assert_eq!(gradient(&stops, 1.0), 0xff8040);
+        assert_eq!(gradient(&stops, 0.5), 0x804020);
     }
 }

@@ -17,6 +17,7 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::*,
+        Shell::{SHAppBarMessage, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETTASKBARPOS, APPBARDATA},
         WindowsAndMessaging::*,
     },
 };
@@ -56,7 +57,7 @@ static CLASS: LazyLock<Vec<u16>> = LazyLock::new(|| unsafe {
     RegisterClassW(&class);
     name
 });
-/// Opens above the screen-pixel anchor, or closes the existing dashboard.
+/// Opens next to the screen-pixel anchor, away from the taskbar, or closes the existing dashboard.
 pub fn toggle(anchor: RECT) {
     if is_open() {
         close();
@@ -131,8 +132,13 @@ pub fn refresh() {
             dpi = dpi.clamp(96, 768);
             let scale = dpi as f32 / 96.0;
             let work = info.rcWork;
-            let available_width = work.right.saturating_sub(work.left);
-            let available_height = work.bottom.saturating_sub(work.top);
+            // 12 DIP, same formula as the tray menu so both keep the same gap from the taskbar.
+            let gap = 12 * dpi as i32 / 96;
+            let a = panel.anchor;
+            let anchor = (a.left, a.top, a.right, a.bottom);
+            let (free, edge) = free_area(anchor, work, info.rcMonitor);
+            let available_width = free.2 - free.0 - 2 * gap;
+            let available_height = free.3 - free.1 - 2 * gap;
             if available_width <= 0 || available_height <= 0 {
                 return;
             }
@@ -154,12 +160,7 @@ pub fn refresh() {
                 panel.surface = Some(surface);
                 panel.dpi = dpi;
             }
-            let (x, y) = layout::position(
-                (panel.anchor.right, panel.anchor.top),
-                (width, height),
-                (work.left, work.top, work.right, work.bottom),
-                (8.0 * scale).round() as i32,
-            );
+            let (x, y) = layout::position(anchor, (width, height), free, edge, gap);
             if let Some(surface) = panel.surface.as_mut() {
                 surface.paint(&state, &rows, panel.scroll, panel.focus);
                 if !surface.present(panel.hwnd, x, y) {
@@ -168,6 +169,29 @@ pub fn refresh() {
             }
         }
     });
+}
+
+/// Work area minus the taskbar of this monitor, and the taskbar's edge. Falls back to the whole
+/// work area and the anchor's half when the system does not report the bar here.
+unsafe fn free_area(anchor: layout::Rect, work: RECT, monitor: RECT) -> (layout::Rect, layout::Edge) {
+    let work = (work.left, work.top, work.right, work.bottom);
+    let mut bar: APPBARDATA = zeroed();
+    bar.cbSize = size_of::<APPBARDATA>() as u32;
+    let on_monitor = SHAppBarMessage(ABM_GETTASKBARPOS, &mut bar) != 0
+        && bar.rc.left < monitor.right
+        && bar.rc.right > monitor.left
+        && bar.rc.top < monitor.bottom
+        && bar.rc.bottom > monitor.top;
+    if !on_monitor {
+        return (work, layout::guess_edge(anchor, work));
+    }
+    let edge = match bar.uEdge {
+        ABE_TOP => layout::Edge::Top,
+        ABE_LEFT => layout::Edge::Left,
+        ABE_RIGHT => layout::Edge::Right,
+        _ => layout::Edge::Bottom,
+    };
+    (layout::free_area(work, (bar.rc.left, bar.rc.top, bar.rc.right, bar.rc.bottom), edge), edge)
 }
 
 pub fn close() {

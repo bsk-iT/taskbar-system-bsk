@@ -93,11 +93,56 @@ pub fn peak(values: impl Iterator<Item = f32>) -> f32 {
     values.filter(|v| v.is_finite()).fold(0.0, f32::max)
 }
 
-pub fn position(anchor: (i32, i32), size: (i32, i32), work: (i32, i32, i32, i32), gap: i32) -> (i32, i32) {
-    (
-        (anchor.0 - size.0).clamp(work.0, (work.2 - size.0).max(work.0)),
-        (anchor.1 - size.1 - gap).clamp(work.1, (work.3 - size.1).max(work.1)),
-    )
+/// (left, top, right, bottom) in screen pixels.
+pub type Rect = (i32, i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// Screen edge of the taskbar when the system does not report it: the half the anchor is in.
+pub fn guess_edge(anchor: Rect, work: Rect) -> Edge {
+    if anchor.1 + anchor.3 < work.1 + work.3 {
+        Edge::Top
+    } else {
+        Edge::Bottom
+    }
+}
+
+/// Work area with the taskbar cut out on its edge. An auto-hide taskbar lies inside the work
+/// area, and a panel placed only by its icon would cover the rest of the bar.
+pub fn free_area(work: Rect, bar: Rect, edge: Edge) -> Rect {
+    let (mut l, mut t, mut r, mut b) = work;
+    match edge {
+        Edge::Top => t = t.max(bar.3),
+        Edge::Bottom => b = b.min(bar.1),
+        Edge::Left => l = l.max(bar.2),
+        Edge::Right => r = r.min(bar.0),
+    }
+    (l, t, r, b)
+}
+
+/// Opens like the system flyouts: `gap` away from the taskbar and the screen edges, growing away
+/// from the bar (down from a top bar, up from a bottom one) and aligned to the anchor otherwise.
+pub fn position(anchor: Rect, size: (i32, i32), free: Rect, edge: Edge, gap: i32) -> (i32, i32) {
+    let (x_min, y_min) = (free.0 + gap, free.1 + gap);
+    let x_max = (free.2 - size.0 - gap).max(x_min);
+    let y_max = (free.3 - size.1 - gap).max(y_min);
+    let x = match edge {
+        Edge::Left => x_min,
+        Edge::Right => x_max,
+        _ => anchor.2 - size.0,
+    };
+    let y = match edge {
+        Edge::Top => y_min,
+        Edge::Bottom => y_max,
+        _ => anchor.3 - size.1,
+    };
+    (x.clamp(x_min, x_max), y.clamp(y_min, y_max))
 }
 
 #[cfg(test)]
@@ -130,6 +175,27 @@ mod tests {
         assert_eq!(percent(Some(f32::NAN)), "—");
         assert_eq!(percent(Some(120.0)), "100%");
         assert_eq!(usage(Some(Usage { used: 1024, total: 2048 })), "1.0 / 2.0 KiB");
-        assert_eq!(position((20, 20), (480, 800), (-100, 0, 900, 900), 8), (-100, 0));
+    }
+    #[test]
+    fn panel_opens_away_from_the_taskbar_with_a_gap() {
+        let size = (480, 600);
+        // Bottom taskbar: above it, 12 px clear.
+        let free = free_area((0, 0, 1920, 1032), (0, 1032, 1920, 1080), Edge::Bottom);
+        assert_eq!(position((1700, 1040, 1800, 1080), size, free, Edge::Bottom, 12), (1320, 420));
+        // Top taskbar: below it.
+        let free = free_area((0, 48, 1920, 1080), (0, 0, 1920, 48), Edge::Top);
+        assert_eq!(position((1700, 0, 1800, 48), size, free, Edge::Top, 12), (1320, 60));
+        // Auto-hide bottom bar inside the work area, anchored on an icon above the bar's top edge.
+        let free = free_area((0, 0, 1920, 1080), (0, 1032, 1920, 1080), Edge::Bottom);
+        assert_eq!(free, (0, 0, 1920, 1032));
+        assert_eq!(position((1700, 1038, 1724, 1074), size, free, Edge::Bottom, 12).1 + 600, 1020);
+        // Left and right bars: beside them, never over them.
+        let free = free_area((0, 0, 1920, 1080), (0, 0, 48, 1080), Edge::Left);
+        assert_eq!(position((10, 900, 38, 930), size, free, Edge::Left, 12), (60, 330));
+        let free = free_area((0, 0, 1920, 1080), (1872, 0, 1920, 1080), Edge::Right);
+        assert_eq!(position((1880, 900, 1910, 930), size, free, Edge::Right, 12).0 + 480, 1860);
+        // Panel taller than the free area: pinned at the gap, clamp never inverts.
+        assert_eq!(position((100, 1040, 200, 1080), (480, 1100), (0, 0, 1920, 1032), Edge::Bottom, 12), (12, 12));
+        assert_eq!(guess_edge((1700, 0, 1800, 48), (0, 0, 1920, 1080)), Edge::Top);
     }
 }
