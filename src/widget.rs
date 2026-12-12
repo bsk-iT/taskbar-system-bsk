@@ -318,7 +318,7 @@ unsafe fn place() {
     let others = foreign_widgets(&children, widget, (rect.right - rect.left) / 3);
     follow_neighbours(&children, widget);
     let margin = 4 * dpi as i32 / 96;
-    let right = free_right(right, &others, width + margin);
+    let right = ordered_right(right, OWN_RANK, &others, width + margin);
     let x = (right - rect.left - width - margin).max(0);
     let mut current: RECT = zeroed();
     GetWindowRect(widget, &mut current);
@@ -405,10 +405,17 @@ unsafe fn follow_neighbours(children: &[HWND], own: HWND) {
     }
 }
 
+/// BSK widgets that share the slot next to the notification area, in a fixed order from it
+/// (ordered_right). taskbar-radio-atlas-bsk keeps the same list.
+const PEERS: [&str; 2] = ["TaskbarSystemBskWidget", "TaskbarRadioAtlasBskWidget"];
+const OWN_RANK: usize = 0;
+
 /// Screen-x spans of other apps' layered children of the taskbar (battery widgets, network
-/// meters...), which sit next to the notification area exactly where we do.
-unsafe fn foreign_widgets(children: &[HWND], own: HWND, max_width: i32) -> Vec<(i32, i32)> {
+/// meters...), which sit next to the notification area exactly where we do, and each one's
+/// rank in PEERS when it is a BSK widget.
+unsafe fn foreign_widgets(children: &[HWND], own: HWND, max_width: i32) -> Vec<(i32, i32, Option<usize>)> {
     let mut spans = Vec::new();
+    let mut class = [0u16; 64];
     for &child in children {
         let mut r: RECT = zeroed();
         let layered = GetWindowLongW(child, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0;
@@ -419,10 +426,32 @@ unsafe fn foreign_widgets(children: &[HWND], own: HWND, max_width: i32) -> Vec<(
             && r.right > r.left
             && r.right - r.left <= max_width
         {
-            spans.push((r.left, r.right));
+            let len = GetClassNameW(child, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+            let name = String::from_utf16_lossy(&class[..len]);
+            spans.push((r.left, r.right, PEERS.iter().position(|p| *p == name)));
         }
     }
     spans
+}
+
+/// Right edge for our widget. Widgets that change width (a station name, a faster network
+/// rate) used to race for the first free slot next to the notification area and swap places.
+/// BSK widgets now keep a fixed order: one ranked nearer the notification area always bounds
+/// us (we go left of it, even if it is momentarily on our left), one ranked farther is left
+/// alone (it moves left of us). Other apps' widgets are avoided first-fit, as before.
+fn ordered_right(mut right: i32, own_rank: usize, others: &[(i32, i32, Option<usize>)], span: i32) -> i32 {
+    let mut avoid = Vec::with_capacity(others.len());
+    for &(left, end, rank) in others {
+        match rank {
+            Some(rank) if rank > own_rank => {}
+            Some(_) => {
+                right = right.min(left);
+                avoid.push((left, end));
+            }
+            None => avoid.push((left, end)),
+        }
+    }
+    free_right(right, &avoid, span)
 }
 
 /// Moves left from the notification area until the `span` pixels we need overlap no other
@@ -783,6 +812,20 @@ mod tests {
         // A window far from the edge doesn't move us.
         assert_eq!(free_right(1000, &[(100, 300)], 100), 1000);
         assert_eq!(free_right(1000, &[], 100), 1000);
+    }
+    #[test]
+    fn peers_keep_a_fixed_order() {
+        // The system (rank 0) owns the slot by the tray wherever the radio (rank 1) is, even
+        // when the radio grew over it or took the slot first.
+        for radio in [(600, 880), (700, 960), (900, 996), (800, 1000)] {
+            assert_eq!(ordered_right(1000, 0, &[(radio.0, radio.1, Some(1))], 100), 1000);
+        }
+        // The radio always goes left of the system, whatever their current places.
+        assert_eq!(ordered_right(1000, 1, &[(900, 996, Some(0))], 284), 900);
+        assert_eq!(ordered_right(1000, 1, &[(600, 700, Some(0))], 100), 600);
+        // Other apps' widgets are still avoided first-fit.
+        assert_eq!(ordered_right(1000, 0, &[(950, 1000, None)], 50), 950);
+        assert_eq!(ordered_right(1000, 1, &[(950, 1000, None), (850, 946, Some(0))], 50), 850);
     }
     #[test]
     fn vertical_taskbar_uses_tray() {
